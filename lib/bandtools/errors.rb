@@ -4,12 +4,14 @@ module BandTools
   class Error < StandardError; end
 
   class APIError < Error
-    attr_reader :api_message, :status_code, :response
+    attr_reader :api_message, :status_code, :response, :location, :retry_after
 
-    def initialize(status_code, message, response = nil)
+    def initialize(status_code, message, response = nil, location: nil, retry_after: nil)
       @api_message = message
       @status_code = status_code
       @response = response
+      @location = location
+      @retry_after = retry_after
       super(message)
     end
 
@@ -19,6 +21,10 @@ module BandTools
 
     def message
       api_message
+    end
+
+    def code
+      response.dig('error', 'code') if response.is_a?(Hash) && response['error'].is_a?(Hash)
     end
   end
 

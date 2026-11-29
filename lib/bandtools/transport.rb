@@ -28,7 +28,33 @@ module BandTools
       '.webp' => 'image/webp'
     }.freeze
 
-    FileUpload = Struct.new(:field_name, :path, :content_type, keyword_init: false)
+    JSONResponse = Struct.new(:status_code, :location, :body, keyword_init: true)
+
+    class FileUpload
+      def initialize(field_name, path, content_type = nil, fields = [])
+        @field_name = field_name
+        @path = path
+        @content_type = content_type
+        @fields = fields
+      end
+
+      def multipart_body(boundary)
+        file = Pathname.new(@path.to_s)
+        type = @content_type || MIME_TYPES.fetch(file.extname.downcase, 'application/octet-stream')
+        disposition = %(Content-Disposition: form-data; name="#{@field_name}")
+        lines = [
+          "--#{boundary}",
+          %(#{disposition}; filename="#{file.basename}"),
+          "Content-Type: #{type}",
+          '',
+          file.binread
+        ]
+        @fields.each do |name, value|
+          lines.push("--#{boundary}", %(Content-Disposition: form-data; name="#{name}"), '', value)
+        end
+        lines.push("--#{boundary}--", '').map(&:b).join("\r\n")
+      end
+    end
 
     attr_reader :api_token, :base_url, :timeout, :upload_timeout
     attr_accessor :http_client
@@ -44,17 +70,33 @@ module BandTools
     end
 
     def request_json(method, path, query: nil, json_body: nil, file_upload: nil)
-      response = request(method, path, query:, json_body:, file_upload:)
-      return response if response.is_a?(Hash)
+      request_json_with_metadata(method, path, query:, json_body:, file_upload:).body
+    end
 
-      raise APIError.new(0, 'Expected a JSON object response')
+    def request_json_with_metadata(method, path, query: nil, json_body: nil, file_upload: nil,
+                                   upload: false)
+      response = request(method, path, query:, json_body:, file_upload:, upload:)
+      body = parse_response(response)
+      raise APIError.new(0, 'Expected a JSON object response') unless body.is_a?(Hash)
+
+      JSONResponse.new(status_code: response.code.to_i, location: response['Location'], body:)
     end
 
     def request_bytes(method, path)
-      response = request(method, path, expect_binary: true)
-      return response if response.is_a?(String)
+      response = request(method, path)
+      return response.body if response.code.to_i != 204 && !response.body.to_s.empty?
 
       raise APIError.new(0, 'Expected a binary response')
+    end
+
+    def request_redirect(path)
+      uri = build_uri(path, nil)
+      response = perform_request(uri, build_request('get', uri),
+                                 request_timeout: timeout, allow_redirect: true)
+      location = response['Location']
+      return location if response.code.to_i == 302 && !location.to_s.empty?
+
+      raise APIError.new(response.code.to_i, 'Expected a 302 redirect with a Location header')
     end
 
     def request_none(method, path, query: nil, json_body: nil, file_upload: nil)
@@ -64,16 +106,11 @@ module BandTools
 
     private
 
-    def request(method, path, query: nil, json_body: nil, file_upload: nil, expect_binary: false)
+    def request(method, path, query: nil, json_body: nil, file_upload: nil, upload: false)
       uri = build_uri(path, query)
       http_request = build_request(method, uri, json_body:, file_upload:)
-      request_timeout = file_upload.nil? ? timeout : upload_timeout
-      response = perform_request(uri, http_request, request_timeout:)
-
-      return nil if response.code.to_i == 204 || response.body.to_s.empty?
-      return response.body if expect_binary
-
-      parse_response(response)
+      request_timeout = upload || file_upload ? upload_timeout : timeout
+      perform_request(uri, http_request, request_timeout:)
     end
 
     def build_uri(path, query)
@@ -103,34 +140,18 @@ module BandTools
     def apply_file_upload(http_request, upload)
       boundary = "bandtools-#{SecureRandom.hex}"
       http_request['Content-Type'] = "multipart/form-data; boundary=#{boundary}"
-      http_request.body = multipart_body(upload, boundary)
+      http_request.body = upload.multipart_body(boundary)
     end
 
-    def multipart_body(upload, boundary)
-      path = Pathname.new(upload.path.to_s)
-      content_type = upload.content_type || content_type_for(path)
-
-      [
-        "--#{boundary}",
-        %(Content-Disposition: form-data; name="#{upload.field_name}"; filename="#{path.basename}"),
-        "Content-Type: #{content_type}",
-        '',
-        path.binread,
-        "--#{boundary}--",
-        ''
-      ].join("\r\n")
-    end
-
-    def content_type_for(path)
-      MIME_TYPES.fetch(path.extname.downcase, 'application/octet-stream')
-    end
-
-    def perform_request(uri, http_request, request_timeout:)
+    def perform_request(uri, http_request, request_timeout:, allow_redirect: false)
       http_client.start(uri.hostname, uri.port, use_ssl: uri.scheme == 'https') do |http|
         http.read_timeout = request_timeout
         http.open_timeout = request_timeout
         response = http.request(http_request)
-        raise_api_error(response) unless response.code.to_i.between?(200, 299)
+        status = response.code.to_i
+        unless status.between?(200, 299) || (allow_redirect && status == 302)
+          raise_api_error(response)
+        end
 
         response
       end
@@ -139,6 +160,8 @@ module BandTools
     end
 
     def parse_response(response)
+      return if response.code.to_i == 204 || response.body.to_s.empty?
+
       content_type = response['Content-Type'].to_s
       return { 'data' => response.body } unless content_type.include?('application/json')
 
@@ -148,7 +171,8 @@ module BandTools
     def raise_api_error(response)
       parsed = parse_error_body(response.body)
       message = error_message(parsed) || response.message || 'Request failed'
-      raise APIError.new(response.code.to_i, message, parsed)
+      raise APIError.new(response.code.to_i, message, parsed,
+                         location: response['Location'], retry_after: response['Retry-After'])
     end
 
     def parse_error_body(body)

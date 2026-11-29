@@ -36,6 +36,7 @@ The client is organised by resource area:
 client.subscribers
 client.account
 client.newsletters
+client.media_library
 client.automatic_newsletters
 client.webhooks
 ```
@@ -77,6 +78,9 @@ status = client.subscribers.import(import_job.dig("data", "id"))
 puts status
 ```
 
+Creating a subscriber can return `sending_paused` (422) or
+`confirmation_limit_reached` (429) when a confirmation email needs to be sent.
+
 ### Account Settings
 
 Read and update account, app, newsletter, theme, page design, and confirmation email settings.
@@ -85,6 +89,7 @@ Read and update account, app, newsletter, theme, page design, and confirmation e
 account = client.account.get
 puts account
 puts account.dig("data", "features", "subscriber_limit")
+puts account.dig("data", "sending_paused"), account.dig("data", "sending_paused_since")
 
 client.account.update(
   {
@@ -155,8 +160,10 @@ client.newsletters.send_preview(draft.dig("data", "id"), "you@example.com")
 
 Creation also accepts `scheduled_for` when the account has the scheduling
 feature. The time must be in the future, on a whole hour, and within 32 days.
-Newsletter attachment references in `message` must use the opaque id returned
-by `upload_attachment`; native Action Text or Trix payloads are rejected.
+Newsletter attachment references in `message` use the opaque ID from
+`upload_attachment` or a ready media item. Use neutral
+`<attachment id="att_…"></attachment>` references. The API stores and
+returns `<h1>` headings as `<h2>`.
 
 Newsletter drafts can be updated, duplicated, scheduled, sent, archived, pinned, and deleted.
 
@@ -178,7 +185,14 @@ client.newsletters.schedule(newsletter_id, "2026-06-01T10:00:00Z")
 client.newsletters.cancel_schedule(newsletter_id)
 
 client.newsletters.send(newsletter_id)
+```
 
+Sending submits a newsletter for assessment. Check `moderation_status` and
+`held_reason` on the newsletter. Preflight failures expose a code such as
+`sending_paused` or `plan_limit_reached`. Once the newsletter has been sent,
+you can change its archive placement.
+
+```ruby
 client.newsletters.add_to_archive(newsletter_id)
 client.newsletters.pin(newsletter_id)
 client.newsletters.unpin(newsletter_id)
@@ -201,14 +215,16 @@ client.newsletters.update(
 )
 ```
 
-A previously sent newsletter can also be sent only to subscribers who joined after the original send.
+An approved, previously sent newsletter can also be sent to subscribers who
+joined after the original send.
 
 ```ruby
 result = client.newsletters.send_to_new_subscribers(newsletter_id)
 puts result.dig("data", "new_subscribers_count")
 ```
 
-Collaborator and lock helpers are available for shared editing workflows:
+Collaborator and lock helpers are available for shared editing workflows.
+Invitations can return `sending_paused` (422) during a pause or suspension.
 
 ```ruby
 client.newsletters.invite_collaborator(newsletter_id, "collaborator@example.com")
@@ -238,6 +254,63 @@ client.account.upload_picture("profile.png")
 client.account.upload_page_background_image(:subscribe, "background.jpg")
 ```
 
+### Media Library
+
+The media library is available on every plan. Media uploads and newsletter
+attachments share the plan’s storage allowance. Media files use the same
+allowlist and 20 MiB limit as newsletter attachments. Use `client.media_library.storage`
+for the account’s usage and allowance.
+
+Upload a new file, or enrol an owned `att_…` attachment without sending the
+file again. In batch mode, a 202 response means completion is queued. Poll the
+media item by its `med_…` ID until its state is `ready` or `failed`. The upload
+and enrolment results include the HTTP status, the `Location` header, and the
+JSON body. If a 503 includes `Location`, wait for `Retry-After` and poll the
+item at that location before resubmitting the file. Repeating JSON enrolment
+with the same attachment ID reuses its reservation.
+
+A ready item’s `attachment_id` can be used in a newsletter’s
+`<attachment id="att_…"></attachment>` reference. The download helper returns
+the original’s storage URL. Fetch it separately without the BandTools bearer
+token. Private storage URLs expire after five minutes.
+
+Use the current `lock_version` when replacing tags. An empty tag array clears
+them. List filters match all selected tags. The response includes unknown tags
+in `meta.pagination.unknown_tags`. Removing an item retains the file and allows
+it to be restored. Permanent deletion requires an eligible removed item. Poll
+the returned `mpr_…` operation until it completes.
+
+```ruby
+media = client.media_library
+upload = media.upload("poster.jpg", tags: ["tour"], mode: "batch")
+puts upload.status_code, upload.location
+item_id = upload.body.dig("data", "id")
+
+enrolled = media.enrol("att_123", tags: ["press"])
+page = media.list(type: "image", tags: ["tour"], per_page: 10)
+tags = media.list_tags
+```
+
+Once the item is ready, use its current lock version to update it.
+
+```ruby
+item = media.get(item_id)
+media.update_tags(item_id, tags: ["tour", "press"], lock_version: item.dig("data", "lock_version"))
+url = media.download_url(item_id)
+
+media.remove(item_id)
+media.restore(item_id)
+```
+
+To permanently delete an eligible removed item, request a purge and poll its
+operation.
+
+```ruby
+media.remove(item_id)
+deletion = media.purge(item_id)
+operation = media.get_deletion(deletion.body.dig("data", "id"))
+```
+
 ### Automatic Newsletters
 
 Automatic newsletters can be created from feed URLs, paused, resumed, and validated.
@@ -265,6 +338,8 @@ client.automatic_newsletters.resume(automatic_id)
 ### Webhooks
 
 Use webhooks to receive BandTools events in your own application.
+`newsletter.sent` fires on approval for an initial send. Poll the newsletter
+for its moderation status.
 
 ```ruby
 webhook = client.webhooks.create(
@@ -285,13 +360,16 @@ client.webhooks.delete(webhook_id)
 
 ### Error Handling
 
+API errors expose the machine-readable `code` and any recovery headers.
+Use `location` and `retry_after` for media operations that can be resumed.
+
 API errors and connection failures are exposed as BandTools-specific exceptions.
 
 ```ruby
 begin
   client.subscribers.add("not-an-email")
 rescue BandTools::APIError => e
-  warn "#{e.status_code}: #{e.message}"
+  warn "#{e.status_code} #{e.code}: #{e.message}"
   warn e.response.inspect
 rescue BandTools::ConnectionError => e
   warn "Could not reach BandTools: #{e.message}"

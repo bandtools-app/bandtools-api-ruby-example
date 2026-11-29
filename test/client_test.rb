@@ -82,6 +82,118 @@ class BandToolsClientTest < Minitest::Test
     FakeHTTP.requests.last
   end
 
+  def test_media_list_preserves_properties_and_sends_repeated_tags
+    body = {
+      'data' => [{ 'id' => 'med_1', 'frame_rate' => 29.97 }],
+      'meta' => { 'pagination' => { 'unknown_tags' => ['press & radio'] } }
+    }
+    media = client(FakeHTTPSuccess.new(body: JSON.generate(body))).media_library
+
+    assert_equal(body, media.list(page: 2, per_page: 5, status: 'removed', type: 'video',
+                                  sort: 'size_desc', tags: ['live', 'press & radio']))
+    uri = URI(last_request.path)
+
+    assert_equal('/api/v1/media-library', uri.path)
+    assert_equal([['page', '2'], ['per_page', '5'], ['status', 'removed'], ['type', 'video'],
+                  ['sort', 'size_desc'], ['tags[]', 'live'], ['tags[]', 'press & radio']],
+                 URI.decode_www_form(uri.query))
+  end
+
+  def test_media_multipart_upload_returns_status_and_location
+    location = 'https://example.test/api/v1/media-library/med_1'
+    body = { 'data' => { 'id' => 'med_1', 'state' => 'processing' } }
+    media = client(FakeHTTPSuccess.new(code: '202', body: JSON.generate(body),
+                                       headers: { 'Location' => location })).media_library
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, 'track.bin')
+      File.binwrite(path, "\xff".b)
+      result = media.upload(path, tags: %w[live café], mode: 'batch', content_type: 'audio/mp4')
+
+      assert_equal([202, location, body], [result.status_code, result.location, result.body])
+    end
+
+    assert_instance_of(Net::HTTP::Post, last_request)
+    assert_equal('/api/v1/media-library', last_request.path)
+    assert_equal(120, FakeHTTP.last_read_timeout)
+    assert_includes(last_request.body, 'name="file"; filename="track.bin"')
+    assert_includes(last_request.body, "Content-Type: audio/mp4\r\n\r\n\xff".b)
+    assert_includes(last_request.body, "name=\"tags[]\"\r\n\r\nlive")
+    assert_includes(last_request.body, "name=\"tags[]\"\r\n\r\ncafé".b)
+    assert_includes(last_request.body, "name=\"mode\"\r\n\r\nbatch")
+  end
+
+  def test_media_enrolment_sends_json_using_upload_timeout
+    location = 'https://example.test/api/v1/media-library/med_1'
+    body = { 'data' => { 'id' => 'med_1', 'state' => 'ready' } }
+    media = client(FakeHTTPSuccess.new(body: JSON.generate(body),
+                                       headers: { 'Location' => location })).media_library
+
+    result = media.enrol('att_1', tags: ['press'])
+
+    assert_equal([200, location, body], [result.status_code, result.location, result.body])
+    assert_instance_of(Net::HTTP::Post, last_request)
+    assert_equal('/api/v1/media-library', last_request.path)
+    assert_equal(120, FakeHTTP.last_read_timeout)
+    assert_equal({ 'attachment_id' => 'att_1', 'tags' => ['press'], 'mode' => 'inline' },
+                 JSON.parse(last_request.body))
+  end
+
+  def test_media_item_and_deletion_methods_use_the_documented_routes
+    location = 'https://example.test/api/v1/media-library/deletions/mpr_1'
+    body = { 'data' => { 'id' => 'mpr_1', 'state' => 'queued' } }
+    media = client(FakeHTTPSuccess.new(code: '202', body: JSON.generate(body),
+                                       headers: { 'Location' => location })).media_library
+    media.get('med_1')
+    media.update_tags('med_1', tags: [], lock_version: 0)
+    media.restore('med_1')
+    deletion = media.purge('med_1')
+    media.get_deletion('mpr_1')
+    media.list_tags
+    media.storage
+
+    assert_equal([202, location, body], [deletion.status_code, deletion.location, deletion.body])
+    assert_equal([['GET', '/api/v1/media-library/med_1'], ['PATCH', '/api/v1/media-library/med_1'],
+                  ['POST', '/api/v1/media-library/med_1/restore'],
+                  ['POST', '/api/v1/media-library/med_1/purge'],
+                  ['GET', '/api/v1/media-library/deletions/mpr_1'],
+                  ['GET', '/api/v1/media-library/tags'], ['GET', '/api/v1/media-library/storage']],
+                 FakeHTTP.requests.map { |request| [request.method, request.path] })
+    assert_equal({ 'tags' => [], 'lock_version' => 0 }, JSON.parse(FakeHTTP.requests[1].body))
+  end
+
+  def test_media_remove_accepts_empty_response
+    assert_nil(client(FakeHTTPNoContent.new).media_library.remove('med_1'))
+    assert_instance_of(Net::HTTP::Delete, last_request)
+    assert_equal('/api/v1/media-library/med_1', last_request.path)
+  end
+
+  def test_media_download_returns_storage_url_without_following_redirect
+    location = 'https://storage.example.test/signed'
+    media = client(FakeHTTPResponse.new(code: '302', body: '',
+                                        headers: { 'Location' => location })).media_library
+
+    assert_equal(location, media.download_url('med_1'))
+    assert_equal(1, FakeHTTP.requests.size)
+    assert_instance_of(Net::HTTP::Get, last_request)
+    assert_equal('/api/v1/media-library/med_1/download', last_request.path)
+    assert_equal('Bearer test-token', last_request['Authorization'])
+  end
+
+  def test_api_errors_preserve_codes_and_media_recovery_headers
+    location = 'https://example.test/api/v1/media-library/med_1'
+    body = '{"error":{"code":"storage_unavailable","message":"Retry later"}}'
+    media = client(FakeHTTPError.new(code: '503', body:,
+                                     headers: { 'Location' => location,
+                                                'Retry-After' => '5' })).media_library
+
+    error = assert_raises(BandTools::APIError) { media.enrol('att_1') }
+
+    assert_equal(503, error.status_code)
+    assert_equal('storage_unavailable', error.code)
+    assert_equal(location, error.location)
+    assert_equal('5', error.retry_after)
+  end
+
   def test_default_base_url_uses_production_api
     client = BandTools::Client.new(api_token: 'test-token')
     client.transport.http_client = FakeHTTP
