@@ -394,6 +394,139 @@ class BandToolsClientTest < Minitest::Test
     assert_empty(FakeHTTP.requests)
   end
 
+  def calls
+    FakeHTTP.requests.map { |request| [request.method, request.path] }
+  end
+
+  def test_subscriber_search_deliveries_and_activity_use_query_params
+    subscribers = client.subscribers
+    subscribers.list(per_page: 10, q: 'fan@')
+    subscribers.deliveries('sub_1', page: 2, per_page: 5, sort: 'sent_asc')
+    subscribers.activity(page: 3, action: 'Unsubscribed')
+
+    assert_equal([['GET', '/api/v1/subscribers?per_page=10&q=fan%40'],
+                  ['GET', '/api/v1/subscribers/sub_1/deliveries?page=2&per_page=5&sort=sent_asc'],
+                  ['GET', '/api/v1/subscribers/activity?page=3&action=Unsubscribed']], calls)
+  end
+
+  def test_subscriber_export_returns_json_rows_or_csv_text
+    rows = [{ 'email_address' => 'fan@example.com', 'subscribe_date' => '2026-12-01T10:00:00Z' }]
+
+    assert_equal(rows, client(FakeHTTPSuccess.new(body: JSON.generate(rows))).subscribers.export)
+
+    csv = "email_address,subscribe_date\nfan@example.com,2026-12-01\n"
+    response = FakeHTTPSuccess.new(body: csv, headers: { 'Content-Type' => 'text/csv' })
+
+    assert_equal(csv, client(response).subscribers.export(format: 'csv'))
+    assert_equal([['GET', '/api/v1/subscribers/export?format=json'],
+                  ['GET', '/api/v1/subscribers/export?format=csv']], calls)
+  end
+
+  def test_subscriber_export_rate_limit_raises_api_error_with_retry_after
+    body = '{"error":{"code":"rate_limited","message":"Too many exports"}}'
+    response = FakeHTTPError.new(code: '429', body:, headers: { 'Retry-After' => '3600' })
+
+    error = assert_raises(BandTools::APIError) { client(response).subscribers.export }
+
+    assert_equal(429, error.status_code)
+    assert_equal('3600', error.retry_after)
+  end
+
+  def test_account_usage_sharing_send_to_and_previews_use_documented_routes
+    account = client(FakeHTTPSuccess.new(body: '{"data":{"html":"<p>Preview</p>"}}')).account
+    account.usage
+    account.share
+    account.send_to_settings
+    account.update_send_to_settings({ send_to_settings: { send_to_public: true } })
+    account.regenerate_send_to_address
+    preview = account.preview_page_design(:archive, { archive_page: { content: '<p>Hi</p>' } })
+    account.preview_confirmation_email({ confirmation_email: { subject: 'Confirm' } })
+
+    assert_equal({ 'data' => { 'html' => '<p>Preview</p>' } }, preview)
+    assert_equal([%w[GET /api/v1/account/usage], %w[GET /api/v1/account/share],
+                  %w[GET /api/v1/account/send-to-settings],
+                  %w[PATCH /api/v1/account/send-to-settings],
+                  %w[POST /api/v1/account/send-to-settings/regenerate],
+                  %w[POST /api/v1/account/archive-page/preview],
+                  %w[POST /api/v1/account/confirmation-email/preview]], calls)
+    assert_equal({ 'send_to_settings' => { 'send_to_public' => true } },
+                 JSON.parse(FakeHTTP.requests[3].body))
+    assert_equal({ 'archive_page' => { 'content' => '<p>Hi</p>' } },
+                 JSON.parse(FakeHTTP.requests[5].body))
+    assert_equal({ 'confirmation_email' => { 'subject' => 'Confirm' } },
+                 JSON.parse(FakeHTTP.requests[6].body))
+    assert_raises(ArgumentError) { account.preview_page_design(:landing, {}) }
+  end
+
+  def test_newsletter_filters_review_actions_deliveries_and_previews
+    newsletters = client(FakeHTTPSuccess.new(body: '{"data":{"removed":2}}')).newsletters
+    newsletters.list(status: 'sent', per_page: 1, archived: true)
+    newsletters.list(status: 'held', open_review: true)
+    newsletters.list(status: 'draft', sort: 'updated_desc')
+    newsletters.delete_all_drafts
+    newsletters.render_preview({ subject: 'Hello', message: '<p>Hi</p>' })
+    newsletters.appeal('nws_1')
+    newsletters.withdraw('nws_1')
+    newsletters.deliveries('nws_1', page: 2, filter: 'permanent_fail', q: 'example')
+    newsletters.resend_collaborator_invitation('nws_1', 7)
+
+    assert_equal([['GET', '/api/v1/newsletters?per_page=1&status=sent&archived=true'],
+                  ['GET', '/api/v1/newsletters?status=held&open_review=true'],
+                  ['GET', '/api/v1/newsletters?status=draft&sort=updated_desc'],
+                  ['DELETE', '/api/v1/newsletters?status=draft&confirm=true'],
+                  ['POST', '/api/v1/newsletters/rendered-preview'],
+                  ['POST', '/api/v1/newsletters/nws_1/appeal'],
+                  ['POST', '/api/v1/newsletters/nws_1/withdraw'],
+                  ['GET',
+                   '/api/v1/newsletters/nws_1/deliveries?page=2&filter=permanent_fail&q=example'],
+                  ['POST', '/api/v1/newsletters/nws_1/collaborators/7/resend']], calls)
+    assert_equal({ 'subject' => 'Hello', 'message' => '<p>Hi</p>' },
+                 JSON.parse(FakeHTTP.requests[4].body))
+  end
+
+  def test_newsletter_appeal_conflict_raises_api_error
+    body = '{"error":{"code":"conflict","message":"The appeal window has closed"}}'
+
+    error = assert_raises(BandTools::APIError) do
+      client(FakeHTTPError.new(code: '409', body:)).newsletters.appeal('nws_1')
+    end
+
+    assert_equal(409, error.status_code)
+    assert_equal('The appeal window has closed', error.message)
+  end
+
+  def test_media_untagged_filter_and_duplicate_lookup
+    body = { 'data' => { 'matches' => [{ 'id' => 'med_1', 'filename' => 'a.png',
+                                         'removed' => false }, nil] } }
+    media = client(FakeHTTPSuccess.new(body: JSON.generate(body))).media_library
+    files = [{ checksum: 'rL0Y20zC+Fzt72VPzMSk2A==', byte_size: 3, content_type: 'image/png' },
+             { checksum: 'CY9rzUYh03PK3k6DJie09g==', byte_size: 4, content_type: 'audio/mpeg' }]
+
+    media.list(untagged: true)
+
+    assert_equal(body, media.find_duplicates(files))
+    assert_equal([['GET', '/api/v1/media-library?untagged=1'],
+                  ['POST', '/api/v1/media-library/duplicates']], calls)
+    assert_equal({ 'files' => files.map { |file| file.transform_keys(&:to_s) } },
+                 JSON.parse(FakeHTTP.requests[1].body))
+  end
+
+  def test_media_thumbnail_returns_bytes
+    response = FakeHTTPSuccess.new(body: 'RIFF', headers: { 'Content-Type' => 'image/webp' })
+
+    assert_equal('RIFF', client(response).media_library.thumbnail('med_1'))
+    assert_equal([['GET', '/api/v1/media-library/med_1/thumbnail']], calls)
+  end
+
+  def test_media_preview_returns_storage_url_without_following_redirect
+    location = 'https://storage.example.test/preview'
+    media = client(FakeHTTPResponse.new(code: '302', body: '',
+                                        headers: { 'Location' => location })).media_library
+
+    assert_equal(location, media.preview_url('med_1'))
+    assert_equal([['GET', '/api/v1/media-library/med_1/preview']], calls)
+  end
+
   def test_api_error_uses_error_message_from_json_response
     body = JSON.generate({ error: { message: 'Email address is invalid' } })
     error = FakeHTTPError.new(code: '422', body:, headers: { 'Content-Type' => 'application/json' })

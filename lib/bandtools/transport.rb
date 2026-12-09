@@ -82,8 +82,8 @@ module BandTools
       JSONResponse.new(status_code: response.code.to_i, location: response['Location'], body:)
     end
 
-    def request_bytes(method, path)
-      response = request(method, path)
+    def request_bytes(method, path, query: nil)
+      response = request(method, path, query:)
       return response.body if response.code.to_i != 204 && !response.body.to_s.empty?
 
       raise APIError.new(0, 'Expected a binary response')

@@ -9,12 +9,26 @@ module BandTools
         @transport = transport
       end
 
-      def list(page: nil, per_page: nil, status: nil)
+      def list(page: nil, per_page: nil, status: nil, sort: nil, archived: false,
+               open_review: false)
+        query = {
+          page:, per_page:, status:, sort:,
+          archived: archived ? 'true' : nil,
+          open_review: open_review ? 'true' : nil
+        }
+        @transport.request_json('GET', '/newsletters', query:)
+      end
+
+      def delete_all_drafts
         @transport.request_json(
-          'GET',
+          'DELETE',
           '/newsletters',
-          query: { page:, per_page:, status: }
+          query: { status: 'draft', confirm: 'true' }
         )
+      end
+
+      def render_preview(data)
+        @transport.request_json('POST', '/newsletters/rendered-preview', json_body: data)
       end
 
       def create(data) = @transport.request_json('POST', '/newsletters', json_body: data)
@@ -67,6 +81,22 @@ module BandTools
         @transport.request_json('DELETE', "/newsletters/#{newsletter_id}/schedule")
       end
 
+      def appeal(newsletter_id)
+        @transport.request_json('POST', "/newsletters/#{newsletter_id}/appeal")
+      end
+
+      def withdraw(newsletter_id)
+        @transport.request_json('POST', "/newsletters/#{newsletter_id}/withdraw")
+      end
+
+      def deliveries(newsletter_id, page: nil, per_page: nil, filter: nil, q: nil)
+        @transport.request_json(
+          'GET',
+          "/newsletters/#{newsletter_id}/deliveries",
+          query: { page:, per_page:, filter:, q: }
+        )
+      end
+
       def pin(newsletter_id) = @transport.request_json('POST', "/newsletters/#{newsletter_id}/pin")
 
       def unpin(newsletter_id)
@@ -82,6 +112,13 @@ module BandTools
           'POST',
           "/newsletters/#{newsletter_id}/collaborators",
           json_body: { email_address: }
+        )
+      end
+
+      def resend_collaborator_invitation(newsletter_id, collaborator_id)
+        @transport.request_json(
+          'POST',
+          "/newsletters/#{newsletter_id}/collaborators/#{collaborator_id}/resend"
         )
       end
 

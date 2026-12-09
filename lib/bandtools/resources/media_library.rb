@@ -9,9 +9,17 @@ module BandTools
         @transport = transport
       end
 
-      def list(page: nil, per_page: nil, status: nil, type: nil, sort: nil, tags: nil)
-        query = { page:, per_page:, status:, type:, sort:, 'tags[]' => tags }
+      def list(page: nil, per_page: nil, status: nil, type: nil, sort: nil, tags: nil,
+               untagged: false)
+        query = { page:, per_page:, status:, type:, sort:, untagged: untagged ? '1' : nil,
+                  'tags[]' => tags }
         @transport.request_json('get', PATH, query:)
+      end
+
+      # Look up 1–40 files by Base64 MD5 checksum, byte size and content type.
+      # Each file is a hash with :checksum, :byte_size and :content_type.
+      def find_duplicates(files)
+        @transport.request_json('post', "#{PATH}/duplicates", json_body: { files: })
       end
 
       def get(id)
@@ -47,6 +55,14 @@ module BandTools
 
       def download_url(id)
         @transport.request_redirect("#{item_path(id)}/download")
+      end
+
+      def thumbnail(id)
+        @transport.request_bytes('get', "#{item_path(id)}/thumbnail")
+      end
+
+      def preview_url(id)
+        @transport.request_redirect("#{item_path(id)}/preview")
       end
 
       def restore(id)

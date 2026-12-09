@@ -39,6 +39,20 @@ module BandTools
 
       def delete_picture = @transport.request_none('DELETE', '/account/picture')
 
+      def usage = @transport.request_json('GET', '/account/usage')
+
+      def share = @transport.request_json('GET', '/account/share')
+
+      def send_to_settings = @transport.request_json('GET', '/account/send-to-settings')
+
+      def update_send_to_settings(data)
+        @transport.request_json('PATCH', '/account/send-to-settings', json_body: data)
+      end
+
+      def regenerate_send_to_address
+        @transport.request_json('POST', '/account/send-to-settings/regenerate')
+      end
+
       def settings = @transport.request_json('GET', '/account/settings')
 
       def update_settings(data)
@@ -75,6 +89,10 @@ module BandTools
         @transport.request_json('PATCH', "/account/#{page_slug(page)}-page", json_body: data)
       end
 
+      def preview_page_design(page, data)
+        @transport.request_json('POST', "/account/#{page_slug(page)}-page/preview", json_body: data)
+      end
+
       def upload_page_background_image(page, image_path)
         @transport.request_none(
           'PUT',
@@ -91,6 +109,10 @@ module BandTools
 
       def update_confirmation_email(data)
         @transport.request_json('PATCH', '/account/confirmation-email', json_body: data)
+      end
+
+      def preview_confirmation_email(data)
+        @transport.request_json('POST', '/account/confirmation-email/preview', json_body: data)
       end
 
       private

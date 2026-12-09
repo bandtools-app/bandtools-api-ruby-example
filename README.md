@@ -81,6 +81,25 @@ puts status
 Creating a subscriber can return `sending_paused` (422) or
 `confirmation_limit_reached` (429) when a confirmation email needs to be sent.
 
+Search by email address with `q`, list the newsletters a subscriber has
+received, and review subscriber activity. Activity responses include totals for
+each action in `meta.counts`.
+
+```ruby
+matches = client.subscribers.list(q: "example.com")
+received = client.subscribers.deliveries(subscriber_id, sort: "sent_asc")
+activity = client.subscribers.activity(action: "Unsubscribed")
+puts matches, received, activity.dig("meta", "counts")
+```
+
+Export confirmed subscribers as JSON (an array of hashes) or CSV (a string).
+Exports are limited to three per account per hour.
+
+```ruby
+exported = client.subscribers.export
+csv = client.subscribers.export(format: "csv")
+```
+
 ### Account Settings
 
 Read and update account, app, newsletter, theme, page design, and confirmation email settings.
@@ -143,6 +162,45 @@ client.account.update_page_design(
 )
 ```
 
+Preview unsaved page designs and confirmation emails before saving them. Each
+preview takes the same body as the corresponding update and returns the
+rendered HTML in `data.html`.
+
+```ruby
+page_preview = client.account.preview_page_design(
+  :subscribe,
+  { subscribe_page: { content: "<p>Join us.</p>" } }
+)
+email_preview = client.account.preview_confirmation_email(
+  { confirmation_email: { subject: "Please confirm" } }
+)
+puts page_preview.dig("data", "html"), email_preview.dig("data", "html")
+```
+
+Check plan usage, and get the subscribe link and embeddable form.
+
+```ruby
+usage = client.account.usage
+puts usage.dig("data", "newsletters_this_month"), usage.dig("data", "newsletter_limit")
+
+share = client.account.share
+puts share.dig("data", "subscribe_url"), share.dig("data", "embed_code")
+```
+
+SendTo settings require the `newsletter_from_email` feature and a read/write
+token, because the private address can submit newsletters. Regenerating the
+address stops mail to the previous one from creating newsletters.
+
+```ruby
+send_to = client.account.send_to_settings
+puts send_to.dig("data", "address")
+
+client.account.update_send_to_settings(
+  { send_to_settings: { send_to_public: true, send_to_reply_to_enabled: false } }
+)
+client.account.regenerate_send_to_address
+```
+
 ### Newsletters
 
 Request bodies are hashes that mirror the BandTools API reference.
@@ -156,6 +214,36 @@ draft = client.newsletters.create(
 )
 
 client.newsletters.send_preview(draft.dig("data", "id"), "you@example.com")
+```
+
+List newsletters by `status` (`draft`, `sent`, `scheduled`, or `held`). Add
+`archived: true` for newsletters shown in the public archive, or
+`open_review: true` for held newsletters whose review is still open. Sort
+drafts by when they were last saved with `updated_desc` or `updated_asc`.
+
+```ruby
+recent_drafts = client.newsletters.list(status: "draft", sort: "updated_desc")
+archived = client.newsletters.list(status: "sent", archived: true, per_page: 1)
+puts archived.dig("meta", "pagination", "total")
+in_review = client.newsletters.list(status: "held", open_review: true)
+```
+
+Render unsaved content with merge tags filled in, without saving or emailing
+it. The response contains `data.subject` and `data.html`.
+
+```ruby
+rendered = client.newsletters.render_preview(
+  { subject: "Spring tour dates", message: "<p>Tickets are on sale now.</p>" }
+)
+puts rendered.dig("data", "html")
+```
+
+Delete every unscheduled draft at once. The response gives the number removed
+in `data.removed`. This is limited to three requests per credential per hour.
+
+```ruby
+removal = client.newsletters.delete_all_drafts
+puts removal.dig("data", "removed")
 ```
 
 Creation also accepts `scheduled_for` when the account has the scheduling
@@ -192,6 +280,26 @@ Sending submits a newsletter for assessment. Check `moderation_status` and
 `sending_paused` or `plan_limit_reached`. Once the newsletter has been sent,
 you can change its archive placement.
 
+Appeal a rejected newsletter, or withdraw one awaiting review back to drafts.
+Both return the updated newsletter, or raise a 409 `conflict` when the action
+is not available.
+
+```ruby
+client.newsletters.appeal(newsletter_id)
+client.newsletters.withdraw(newsletter_id)
+```
+
+List the recipients of a sent newsletter. Filter by delivery status with
+`filter` and search by email address with `q`. `meta.counts` gives the number
+of deliveries with each status before filtering.
+
+```ruby
+recipients = client.newsletters.deliveries(
+  newsletter_id, filter: "permanent_fail", q: "example.com"
+)
+puts recipients.dig("meta", "counts")
+```
+
 ```ruby
 client.newsletters.add_to_archive(newsletter_id)
 client.newsletters.pin(newsletter_id)
@@ -227,7 +335,8 @@ Collaborator and lock helpers are available for shared editing workflows.
 Invitations can return `sending_paused` (422) during a pause or suspension.
 
 ```ruby
-client.newsletters.invite_collaborator(newsletter_id, "collaborator@example.com")
+invitation = client.newsletters.invite_collaborator(newsletter_id, "collaborator@example.com")
+client.newsletters.resend_collaborator_invitation(newsletter_id, invitation.dig("data", "id"))
 collaborators = client.newsletters.collaborators(newsletter_id)
 
 lock = client.newsletters.acquire_lock(newsletter_id)
@@ -270,8 +379,8 @@ item at that location before resubmitting the file. Repeating JSON enrolment
 with the same attachment ID reuses its reservation.
 
 A ready item’s `attachment_id` can be used in a newsletter’s
-`<attachment id="att_…"></attachment>` reference. The download helper returns
-the original’s storage URL. Fetch it separately without the BandTools bearer
+`<attachment id="att_…"></attachment>` reference. The download and preview
+helpers return the original’s storage URL. Fetch it separately without the BandTools bearer
 token. Private storage URLs expire after five minutes.
 
 Use the current `lock_version` when replacing tags. An empty tag array clears
@@ -288,7 +397,23 @@ item_id = upload.body.dig("data", "id")
 
 enrolled = media.enrol("att_123", tags: ["press"])
 page = media.list(type: "image", tags: ["tour"], per_page: 10)
+untagged = media.list(untagged: true)
 tags = media.list_tags
+```
+
+Before uploading, check whether files are already in the library. Send 1–40
+files with a Base64 MD5 checksum, byte size, and content type. `data.matches`
+has one entry per file, in order, which is `nil` when there is no match. Read
+tokens can use this lookup.
+
+```ruby
+require "digest"
+
+data = File.binread("poster.jpg")
+duplicates = media.find_duplicates(
+  [{ checksum: Digest::MD5.base64digest(data), byte_size: data.bytesize, content_type: "image/jpeg" }]
+)
+puts duplicates.dig("data", "matches", 0)
 ```
 
 Once the item is ready, use its current lock version to update it.
@@ -297,6 +422,11 @@ Once the item is ready, use its current lock version to update it.
 item = media.get(item_id)
 media.update_tags(item_id, tags: ["tour", "press"], lock_version: item.dig("data", "lock_version"))
 url = media.download_url(item_id)
+
+# A WebP thumbnail (or video poster) as bytes, when `thumbnail_url` is set.
+thumbnail = media.thumbnail(item_id)
+# The storage URL for viewing the original inline, when `preview_url` is set.
+preview_url = media.preview_url(item_id)
 
 media.remove(item_id)
 media.restore(item_id)

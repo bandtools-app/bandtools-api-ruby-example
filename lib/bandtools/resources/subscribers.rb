@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+
 require_relative '../transport'
 
 module BandTools
@@ -9,12 +11,27 @@ module BandTools
         @transport = transport
       end
 
-      def list(page: nil, per_page: nil, sort: nil, filter: nil)
+      def list(page: nil, per_page: nil, sort: nil, filter: nil, q: nil)
         @transport.request_json(
           'GET',
           '/subscribers',
-          query: { page:, per_page:, sort:, filter: }
+          query: { page:, per_page:, sort:, filter:, q: }
         )
+      end
+
+      def activity(page: nil, per_page: nil, action: nil)
+        @transport.request_json(
+          'GET',
+          '/subscribers/activity',
+          query: { page:, per_page:, action: }
+        )
+      end
+
+      # Returns an array of hashes for JSON, or the file text for CSV.
+      def export(format: 'json')
+        bytes = @transport.request_bytes('GET', '/subscribers/export', query: { format: })
+        text = bytes.dup.force_encoding(Encoding::UTF_8)
+        format.to_s == 'csv' ? text : JSON.parse(text)
       end
 
       def add(email_address)
@@ -31,6 +48,14 @@ module BandTools
 
       def delete(subscriber_id)
         @transport.request_none('DELETE', "/subscribers/#{subscriber_id}")
+      end
+
+      def deliveries(subscriber_id, page: nil, per_page: nil, sort: nil)
+        @transport.request_json(
+          'GET',
+          "/subscribers/#{subscriber_id}/deliveries",
+          query: { page:, per_page:, sort: }
+        )
       end
 
       def import_emails(email_addresses)

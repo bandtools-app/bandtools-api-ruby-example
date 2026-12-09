@@ -26,7 +26,11 @@ Metrics/ClassLength:
     - test/**/*_test.rb
 
 Metrics/ParameterLists:
-  Max: 6
+  Max: 7
+
+# `q` mirrors the API's email search parameter.
+Naming/MethodParameterName:
+  AllowedNames: [as, at, by, cc, db, id, if, in, io, ip, of, on, os, pp, q, to]
 
 Minitest/MultipleAssertions:
   Enabled: false
