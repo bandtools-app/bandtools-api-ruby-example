@@ -527,6 +527,29 @@ class BandToolsClientTest < Minitest::Test
     assert_equal([['GET', '/api/v1/media-library/med_1/preview']], calls)
   end
 
+  def test_bulk_deletion_posts_chosen_subscriber_and_draft_ids
+    body = { 'data' => { 'removed' => 1, 'skipped' => ['nws_sent'], 'not_found' => ['nws_gone'] } }
+    api = client(FakeHTTPSuccess.new(body: JSON.generate(body)))
+    api.subscribers.bulk_delete(%w[hash_1 hash_2])
+
+    assert_equal(body, api.newsletters.bulk_delete(%w[nws_1 nws_sent nws_gone]))
+    assert_equal([%w[POST /api/v1/subscribers/bulk-delete],
+                  %w[POST /api/v1/newsletters/bulk-delete]], calls)
+    assert_equal({ 'ids' => %w[hash_1 hash_2] }, JSON.parse(FakeHTTP.requests[0].body))
+    assert_equal({ 'ids' => %w[nws_1 nws_sent nws_gone] }, JSON.parse(FakeHTTP.requests[1].body))
+  end
+
+  def test_bulk_deletion_validation_error_raises_api_error
+    body = '{"error":{"code":"validation_failed","message":"Provide between 1 and 500 ids"}}'
+
+    error = assert_raises(BandTools::APIError) do
+      client(FakeHTTPError.new(code: '422', body:)).subscribers.bulk_delete([])
+    end
+
+    assert_equal(422, error.status_code)
+    assert_equal('Provide between 1 and 500 ids', error.message)
+  end
+
   def test_api_error_uses_error_message_from_json_response
     body = JSON.generate({ error: { message: 'Email address is invalid' } })
     error = FakeHTTPError.new(code: '422', body:, headers: { 'Content-Type' => 'application/json' })

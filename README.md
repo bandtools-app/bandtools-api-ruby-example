@@ -62,6 +62,16 @@ puts same_subscriber
 client.subscribers.delete(subscriber_id)
 ```
 
+Remove chosen subscribers in one request by passing up to 500 subscriber IDs
+(each subscriber's `email_address_hash`). IDs that are not on the list are
+returned in `data.not_found` rather than failing the request. This is limited
+to 30 requests per credential per hour.
+
+```ruby
+result = client.subscribers.bulk_delete(["c3f9b6…", "a81d0e…"])
+puts result.dig("data", "removed"), result.dig("data", "not_found")
+```
+
 Bulk imports can be sent as JSON or uploaded from a CSV file:
 
 ```ruby
@@ -244,6 +254,16 @@ in `data.removed`. This is limited to three requests per credential per hour.
 ```ruby
 removal = client.newsletters.delete_all_drafts
 puts removal.dig("data", "removed")
+```
+
+To delete chosen drafts instead, pass up to 500 newsletter IDs. Scheduled and
+sent newsletters are never deleted: they are returned in `data.skipped`, and
+IDs that are not yours or no longer exist in `data.not_found`. This is limited
+to 30 requests per credential per hour.
+
+```ruby
+drafts = client.newsletters.bulk_delete([draft_id, other_draft_id])
+puts drafts.dig("data", "removed"), drafts.dig("data", "skipped"), drafts.dig("data", "not_found")
 ```
 
 Creation also accepts `scheduled_for` when the account has the scheduling

@@ -42,6 +42,12 @@ module BandTools
         @transport.request_json('DELETE', '/subscribers', query: { confirm: 'true' })
       end
 
+      # Remove up to 500 subscribers by ID. IDs not on the list are returned in not_found.
+      def bulk_delete(subscriber_ids)
+        @transport.request_json('POST', '/subscribers/bulk-delete',
+                                json_body: { ids: Array(subscriber_ids) })
+      end
+
       def get(subscriber_id)
         @transport.request_json('GET', "/subscribers/#{subscriber_id}")
       end

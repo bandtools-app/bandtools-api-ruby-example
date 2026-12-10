@@ -27,6 +27,13 @@ module BandTools
         )
       end
 
+      # Delete up to 500 drafts by ID. Scheduled and sent newsletters are returned
+      # in skipped, and unknown IDs in not_found.
+      def bulk_delete(newsletter_ids)
+        @transport.request_json('POST', '/newsletters/bulk-delete',
+                                json_body: { ids: Array(newsletter_ids) })
+      end
+
       def render_preview(data)
         @transport.request_json('POST', '/newsletters/rendered-preview', json_body: data)
       end
