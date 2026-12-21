@@ -69,13 +69,13 @@ module BandTools
       @http_client = Net::HTTP
     end
 
-    def request_json(method, path, query: nil, json_body: nil, file_upload: nil)
-      request_json_with_metadata(method, path, query:, json_body:, file_upload:).body
+    def request_json(method, path, query: nil, json_body: nil, file_upload: nil, headers: nil)
+      request_json_with_metadata(method, path, query:, json_body:, file_upload:, headers:).body
     end
 
     def request_json_with_metadata(method, path, query: nil, json_body: nil, file_upload: nil,
-                                   upload: false)
-      response = request(method, path, query:, json_body:, file_upload:, upload:)
+                                   upload: false, headers: nil)
+      response = request(method, path, query:, json_body:, file_upload:, upload:, headers:)
       body = parse_response(response)
       raise APIError.new(0, 'Expected a JSON object response') unless body.is_a?(Hash)
 
@@ -106,9 +106,10 @@ module BandTools
 
     private
 
-    def request(method, path, query: nil, json_body: nil, file_upload: nil, upload: false)
+    def request(method, path, query: nil, json_body: nil, file_upload: nil, upload: false,
+                headers: nil)
       uri = build_uri(path, query)
-      http_request = build_request(method, uri, json_body:, file_upload:)
+      http_request = build_request(method, uri, json_body:, file_upload:, headers:)
       request_timeout = upload || file_upload ? upload_timeout : timeout
       perform_request(uri, http_request, request_timeout:)
     end
@@ -120,12 +121,11 @@ module BandTools
       uri
     end
 
-    def build_request(method, uri, json_body: nil, file_upload: nil)
-      request_class = Net::HTTP.const_get(method.capitalize)
-      http_request = request_class.new(uri)
-      http_request['Accept'] = 'application/json'
-      http_request['Authorization'] = "Bearer #{api_token}"
-      http_request['User-Agent'] = USER_AGENT
+    def build_request(method, uri, json_body: nil, file_upload: nil, headers: nil)
+      http_request = Net::HTTP.const_get(method.capitalize).new(uri)
+      default_headers = { 'Accept' => 'application/json', 'Authorization' => "Bearer #{api_token}",
+                          'User-Agent' => USER_AGENT }
+      (headers || {}).merge(default_headers).each { |name, value| http_request[name] = value }
 
       apply_json_body(http_request, json_body) unless json_body.nil?
       apply_file_upload(http_request, file_upload) unless file_upload.nil?

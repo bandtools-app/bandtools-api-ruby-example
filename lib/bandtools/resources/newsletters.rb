@@ -38,7 +38,14 @@ module BandTools
         @transport.request_json('POST', '/newsletters/rendered-preview', json_body: data)
       end
 
-      def create(data) = @transport.request_json('POST', '/newsletters', json_body: data)
+      # Pass the same idempotency_key when retrying a create, so that BandTools
+      # returns the newsletter it already made instead of creating another. Keys
+      # use letters, digits, _ and -, up to 255 characters, and expire after 24
+      # hours.
+      def create(data, idempotency_key: nil)
+        headers = idempotency_key.nil? ? nil : { 'Idempotency-Key' => idempotency_key }
+        @transport.request_json('POST', '/newsletters', json_body: data, headers:)
+      end
 
       def get(newsletter_id) = @transport.request_json('GET', "/newsletters/#{newsletter_id}")
 

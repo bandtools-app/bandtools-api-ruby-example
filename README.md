@@ -226,6 +226,29 @@ draft = client.newsletters.create(
 client.newsletters.send_preview(draft.dig("data", "id"), "you@example.com")
 ```
 
+To retry a create safely after a timeout or connection failure, pass an
+`idempotency_key:` and reuse the same key and body on every attempt. BandTools
+returns the newsletter the first attempt made instead of creating another.
+Keys use letters, digits, `_` and `-` (up to 255 characters) and expire after
+24 hours. Reusing a key with a different body raises `BandTools::APIError` with
+status 422 and a `key_reused` detail.
+
+```ruby
+require "securerandom"
+
+idempotency_key = SecureRandom.uuid
+newsletter = { subject: "Spring tour dates", message: "<p>Tickets are on sale now.</p>" }
+
+attempts = 0
+begin
+  attempts += 1
+  created = client.newsletters.create(newsletter, idempotency_key:)
+rescue BandTools::ConnectionError
+  retry if attempts < 3
+  raise
+end
+```
+
 List newsletters by `status` (`draft`, `sent`, `scheduled`, or `held`). Add
 `archived: true` for newsletters shown in the public archive, or
 `open_review: true` for held newsletters whose review is still open. Sort

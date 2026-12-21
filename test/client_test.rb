@@ -550,6 +550,50 @@ class BandToolsClientTest < Minitest::Test
     assert_equal('Provide between 1 and 500 ids', error.message)
   end
 
+  def test_newsletter_create_sends_idempotency_key_only_when_given
+    body = { 'data' => { 'id' => 'nws_1', 'subject' => 'Spring tour dates' } }
+    api = client(FakeHTTPSuccess.new(code: '201', body: JSON.generate(body)))
+    api.newsletters.create({ subject: 'Spring tour dates' })
+
+    assert_equal(body, api.newsletters.create({ subject: 'Spring tour dates' },
+                                              idempotency_key: 'tour-2027-spring'))
+    assert_equal([%w[POST /api/v1/newsletters], %w[POST /api/v1/newsletters]], calls)
+    assert_nil(FakeHTTP.requests[0]['Idempotency-Key'])
+    assert_equal('tour-2027-spring', FakeHTTP.requests[1]['Idempotency-Key'])
+    assert_equal('Bearer test-token', FakeHTTP.requests[1]['Authorization'])
+    assert_equal({ 'subject' => 'Spring tour dates' }, JSON.parse(FakeHTTP.requests[1].body))
+  end
+
+  def test_replayed_newsletter_create_returns_existing_newsletter
+    body = { 'data' => { 'id' => 'nws_1', 'subject' => 'Spring tour dates' } }
+    headers = { 'Content-Type' => 'application/json', 'Idempotent-Replayed' => 'true' }
+    api = client(FakeHTTPSuccess.new(body: JSON.generate(body), headers:))
+
+    assert_equal(body, api.newsletters.create({ subject: 'Spring tour dates' },
+                                              idempotency_key: 'tour-2027-spring'))
+  end
+
+  def test_reused_idempotency_key_raises_api_error
+    error_body = {
+      'error' => {
+        'code' => 'validation_failed',
+        'message' => 'Idempotency-Key was already used with a different request',
+        'details' => [{ 'field' => 'Idempotency-Key', 'code' => 'key_reused' }]
+      }
+    }
+    error = FakeHTTPError.new(code: '422', body: JSON.generate(error_body),
+                              headers: { 'Content-Type' => 'application/json' })
+
+    exception = assert_raises(BandTools::APIError) do
+      client(error).newsletters.create({ subject: 'Different' },
+                                       idempotency_key: 'tour-2027-spring')
+    end
+
+    assert_equal(422, exception.status_code)
+    assert_equal('validation_failed', exception.code)
+    assert_equal(error_body, exception.response)
+  end
+
   def test_api_error_uses_error_message_from_json_response
     body = JSON.generate({ error: { message: 'Email address is invalid' } })
     error = FakeHTTPError.new(code: '422', body:, headers: { 'Content-Type' => 'application/json' })
