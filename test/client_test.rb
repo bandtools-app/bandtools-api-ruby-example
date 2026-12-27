@@ -539,6 +539,41 @@ class BandToolsClientTest < Minitest::Test
     assert_equal({ 'ids' => %w[nws_1 nws_sent nws_gone] }, JSON.parse(FakeHTTP.requests[1].body))
   end
 
+  def test_draft_deletion_returns_drafts_someone_else_is_editing
+    locked = [{ 'id' => 'nws_locked', 'subject' => 'Tour diary' }]
+    all_body = { 'data' => { 'removed' => 2, 'locked' => locked } }
+    chosen_body = { 'data' => { 'removed' => 1, 'skipped' => ['nws_locked'],
+                                'locked' => locked, 'not_found' => [] } }
+
+    api = client(FakeHTTPSuccess.new(body: JSON.generate(all_body)))
+
+    assert_equal(all_body, api.newsletters.delete_all_drafts)
+
+    api = client(FakeHTTPSuccess.new(body: JSON.generate(chosen_body)))
+
+    assert_equal(chosen_body, api.newsletters.bulk_delete(%w[nws_1 nws_locked]))
+  end
+
+  def test_deleting_draft_someone_else_is_editing_raises_api_error
+    body = '{"error":{"code":"locked","message":"Someone else is editing this draft."}}'
+
+    error = assert_raises(BandTools::APIError) do
+      client(FakeHTTPError.new(code: '409', body:)).newsletters.delete('nws_locked')
+    end
+
+    assert_equal(409, error.status_code)
+    assert_equal('locked', error.code)
+    assert_equal([%w[DELETE /api/v1/newsletters/nws_locked]], calls)
+  end
+
+  def test_completed_import_reports_rows_left_out_at_subscriber_limit
+    body = { 'data' => { 'id' => 'imp_1', 'status' => 'completed',
+                         'skipped_count' => 1, 'left_out_rows_count' => 12 } }
+
+    assert_equal(body, client(FakeHTTPSuccess.new(body: JSON.generate(body)))
+      .subscribers.import('imp_1'))
+  end
+
   def test_bulk_deletion_validation_error_raises_api_error
     body = '{"error":{"code":"validation_failed","message":"Provide between 1 and 500 ids"}}'
 

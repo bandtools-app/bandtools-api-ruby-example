@@ -88,6 +88,11 @@ status = client.subscribers.import(import_job.dig("data", "id"))
 puts status
 ```
 
+Once an import has completed, `data.left_out_rows_count` gives the number of
+rows left unprocessed because the list reached its subscriber limit. It is zero
+if the import reached the end, and null until then. These rows are separate from
+`data.skipped_count`, which counts addresses such as duplicates.
+
 Creating a subscriber can return `sending_paused` (422) or
 `confirmation_limit_reached` (429) when a confirmation email needs to be sent.
 
@@ -271,23 +276,31 @@ rendered = client.newsletters.render_preview(
 puts rendered.dig("data", "html")
 ```
 
-Delete every unscheduled draft at once. The response gives the number removed
-in `data.removed`. This is limited to three requests per credential per hour.
+Delete every unscheduled draft at once, except those someone else is editing.
+The response gives the number removed in `data.removed` and lists the `id` and
+`subject` of each draft kept in `data.locked`. Your own editing lock does not
+prevent deletion. This is limited to three requests per credential per hour.
 
 ```ruby
 removal = client.newsletters.delete_all_drafts
-puts removal.dig("data", "removed")
+puts removal.dig("data", "removed"), removal.dig("data", "locked")
 ```
 
 To delete chosen drafts instead, pass up to 500 newsletter IDs. Scheduled and
-sent newsletters are never deleted: they are returned in `data.skipped`, and
-IDs that are not yours or no longer exist in `data.not_found`. This is limited
-to 30 requests per credential per hour.
+sent newsletters and drafts someone else is editing are kept, and their IDs are
+returned in `data.skipped`. The drafts being edited are also listed in
+`data.locked`. IDs that are not yours or no longer exist are in
+`data.not_found`. This is limited to 30 requests per credential per hour.
 
 ```ruby
 drafts = client.newsletters.bulk_delete([draft_id, other_draft_id])
-puts drafts.dig("data", "removed"), drafts.dig("data", "skipped"), drafts.dig("data", "not_found")
+puts drafts.dig("data", "removed"), drafts.dig("data", "skipped")
+puts drafts.dig("data", "locked"), drafts.dig("data", "not_found")
 ```
+
+Deleting a single draft with `newsletters.delete(newsletter_id)` raises `BandTools::APIError`
+with status 409 and the code `locked` if someone else is editing it, or
+`conflict` if the newsletter has been sent.
 
 Creation also accepts `scheduled_for` when the account has the scheduling
 feature. The time must be in the future, on a whole hour, and within 32 days.

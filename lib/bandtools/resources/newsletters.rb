@@ -19,6 +19,8 @@ module BandTools
         @transport.request_json('GET', '/newsletters', query:)
       end
 
+      # Delete every unscheduled draft except those someone else is editing, which
+      # are returned in locked.
       def delete_all_drafts
         @transport.request_json(
           'DELETE',
@@ -27,8 +29,9 @@ module BandTools
         )
       end
 
-      # Delete up to 500 drafts by ID. Scheduled and sent newsletters are returned
-      # in skipped, and unknown IDs in not_found.
+      # Delete up to 500 drafts by ID. Scheduled and sent newsletters and drafts
+      # someone else is editing are returned in skipped, and unknown IDs in
+      # not_found. Drafts someone else is editing are also returned in locked.
       def bulk_delete(newsletter_ids)
         @transport.request_json('POST', '/newsletters/bulk-delete',
                                 json_body: { ids: Array(newsletter_ids) })
@@ -53,6 +56,8 @@ module BandTools
         @transport.request_json('PATCH', "/newsletters/#{newsletter_id}", json_body: data)
       end
 
+      # Delete a draft. Raises a 409 APIError with the code locked if someone else
+      # is editing it, or conflict if it has been sent.
       def delete(newsletter_id) = @transport.request_none('DELETE', "/newsletters/#{newsletter_id}")
 
       def add_to_archive(newsletter_id)
