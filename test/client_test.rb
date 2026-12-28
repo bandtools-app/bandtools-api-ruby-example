@@ -432,6 +432,20 @@ class BandToolsClientTest < Minitest::Test
     assert_equal('3600', error.retry_after)
   end
 
+  def test_add_subscriber_at_confirmation_limit_raises_api_error_with_retry_after
+    body = '{"error":{"code":"confirmation_limit_reached",' \
+           '"message":"Confirmation email limit reached for this address.","details":[]}}'
+    response = FakeHTTPError.new(code: '429', body:, headers: { 'Retry-After' => '3600' })
+
+    error = assert_raises(BandTools::APIError) do
+      client(response).subscribers.add('fan@example.com')
+    end
+
+    assert_equal(429, error.status_code)
+    assert_equal('confirmation_limit_reached', error.code)
+    assert_equal('3600', error.retry_after)
+  end
+
   def test_account_usage_sharing_send_to_and_previews_use_documented_routes
     account = client(FakeHTTPSuccess.new(body: '{"data":{"html":"<p>Preview</p>"}}')).account
     account.usage
