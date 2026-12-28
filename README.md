@@ -95,6 +95,13 @@ if the import reached the end, and null until then. These rows are separate from
 
 Creating a subscriber can return `sending_paused` (422) or
 `confirmation_limit_reached` (429) when a confirmation email needs to be sent.
+Confirmation emails are queued, so they may take a while to arrive.
+
+Each account can request five confirmation emails an hour, and ten in 24 hours,
+for the same address. Web additions, API requests and imports all count. New
+accounts also have a daily allowance. At either limit the subscriber isn't
+added. Wait for the number of seconds in the error's
+`retry_after` before trying again.
 
 Search by email address with `q`, list the newsletters a subscriber has
 received, and review subscriber activity. Activity responses include totals for
@@ -547,7 +554,8 @@ client.webhooks.delete(webhook_id)
 ### Error Handling
 
 API errors expose the machine-readable `code` and any recovery headers.
-Use `location` and `retry_after` for media operations that can be resumed.
+Use `location` to resume media operations. `retry_after` is the number of
+seconds to wait before trying again, such as after a 429.
 
 API errors and connection failures are exposed as BandTools-specific exceptions.
 
