@@ -643,6 +643,25 @@ class BandToolsClientTest < Minitest::Test
     assert_equal(error_body, exception.response)
   end
 
+  def test_permanent_newsletter_ids_are_sent_exactly_as_returned
+    id = 'NL_7f476d6ca03e42afb91b7e6cca82a04a'
+    body = JSON.generate({ data: { id:, subject: 'Renamed', lock: nil } })
+    newsletters = client(FakeHTTPSuccess.new(body:)).newsletters
+
+    renamed = newsletters.update(id, { subject: 'Renamed' })
+    newsletters.get(renamed.dig('data', 'id'))
+    newsletters.collaborators(id)
+    newsletters.refresh_lock(id)
+    newsletters.bulk_delete([id])
+
+    path = "/api/v1/newsletters/#{id}"
+
+    assert_equal([['PATCH', path], ['GET', path], ['GET', "#{path}/collaborators"],
+                  ['PATCH', "#{path}/lock/heartbeat"],
+                  ['POST', '/api/v1/newsletters/bulk-delete']], calls)
+    assert_equal({ 'ids' => [id] }, JSON.parse(FakeHTTP.requests[4].body))
+  end
+
   def test_api_error_uses_error_message_from_json_response
     body = JSON.generate({ error: { message: 'Email address is invalid' } })
     error = FakeHTTPError.new(code: '422', body:, headers: { 'Content-Type' => 'application/json' })
