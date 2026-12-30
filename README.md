@@ -126,9 +126,15 @@ csv = client.subscribers.export(format: "csv")
 
 Read and update account, app, newsletter, theme, page design, and confirmation email settings.
 
+To recognise an account, store its permanent `data.account_id`, such as
+`acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58`. It never changes and is never given to
+another account. Keep the exact value and don't rely on its format. Don't use
+`data.id` for this: it is the same as `data.username`, which can change and then
+be taken by another account.
+
 ```ruby
 account = client.account.get
-puts account
+puts account.dig("data", "account_id"), account.dig("data", "username")
 puts account.dig("data", "features", "subscriber_limit")
 puts account.dig("data", "sending_paused"), account.dig("data", "sending_paused_since")
 
@@ -567,7 +573,13 @@ client.webhooks.delete(webhook_id)
 
 API errors expose the machine-readable `code` and any recovery headers.
 Use `location` to resume media operations. `retry_after` is the number of
-seconds to wait before trying again, such as after a 429.
+seconds to wait before trying again, such as after a 429. For `rate_limited`
+errors this is the shortest time to wait. Most limits last an hour, so wait
+longer after each further 429.
+
+Stop using a token as soon as it returns a 401. After 600 failed
+authentications in an hour, BandTools refuses requests from your IP address with
+a 429 for up to an hour, even those with a valid token.
 
 API errors and connection failures are exposed as BandTools-specific exceptions.
 

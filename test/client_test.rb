@@ -241,6 +241,16 @@ class BandToolsClientTest < Minitest::Test
     assert_equal('/api/v1/account', last_request.path)
   end
 
+  def test_permanent_account_id_is_returned_separately_from_username
+    account_id = 'acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58'
+    body = JSON.generate({ data: { id: 'newname', account_id:, username: 'newname' } })
+
+    data = client(FakeHTTPSuccess.new(body:)).account.get['data']
+
+    assert_equal(account_id, data['account_id'])
+    assert_equal(data['username'], data['id'])
+  end
+
   def test_json_request_encodes_body
     response = FakeHTTPSuccess.new(code: '201', body: '{"data":{"id":"sub_123"}}')
     result = client(response).subscribers.add('fan@example.com')
